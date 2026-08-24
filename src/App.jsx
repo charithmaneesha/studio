@@ -48,7 +48,7 @@ function App() {
       </header>
 
       <section className="hero">
-        <h1>We design brands people remember.</h1>
+        <h1>Our design brands people remember.</h1>
         <p>
           Aster Studio is a small design team helping startups build brands,
           products, and websites that feel intentional from day one.
