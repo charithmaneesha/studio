@@ -1,0 +1,92 @@
+name: Build and deploy Studio
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-production
+  cancel-in-progress: false
+
+env:
+  REGISTRY: registry.digitalocean.com/devops-staging
+  IMAGE_NAME: studio
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build application
+        run: npm run build
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: test
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install doctl
+        uses: digitalocean/action-doctl@v2
+        with:
+          token: ${{ secrets.DIGITALOCEAN_ACCESS_TOKEN }}
+
+      - name: Authenticate with DigitalOcean Container Registry
+        run: doctl registries login devops-staging --expiry-seconds 1200
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Connect to DigitalOcean Kubernetes
+        run: doctl kubernetes cluster kubeconfig save "${{ secrets.DOKS_CLUSTER_NAME }}" --expiry-seconds 1200
+
+      - name: Deploy Studio and shared routing
+        env:
+          IMAGE_URI: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+        run: |
+          sed -i "s|image: registry.digitalocean.com/devops-staging/studio:.*|image: ${IMAGE_URI}|" studio-deployment.yaml
+          kubectl apply -f letsencrypt-issuer.yaml
+          kubectl apply -f studio-deployment.yaml
+          kubectl apply -f shared-gateway.yaml
+          kubectl apply -f application-routes.yaml
+          kubectl rollout status deployment/studio --timeout=5m
+
+      - name: Show deployed resources
+        run: |
+          kubectl get deployment studio
+          kubectl get gateway shared-gateway
+          kubectl get httproute studio-route analytics-route https-redirect
